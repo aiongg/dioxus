@@ -37,6 +37,11 @@ pub enum ClientMsg {
         level: String,
         messages: Vec<String>,
     },
+
+    /// The app cannot apply the code it is running any more (for example, a hot patch
+    /// changed the layout of a type it holds in state) and asks for a full rebuild and
+    /// relaunch. The app saves whatever state it wants to keep before sending this.
+    RequestFullRebuild { reason: String },
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]

@@ -134,6 +134,13 @@ pub(crate) async fn serve_all(args: ServeArgs, tracer: &TraceController) -> Resu
             // Received a message from the devtools server - currently we only use this for
             // logging, so we just forward it the tui
             ServeUpdate::WsMessage { msg, bundle } => {
+                if let Some(reason) = requested_full_rebuild(&msg) {
+                    tracing::info!("Full rebuild: requested by the app: {reason}");
+                    builder.full_rebuild().await;
+                    devserver.send_reload_start().await;
+                    devserver.start_build().await;
+                    continue;
+                }
                 screen.push_ws_message(bundle, &msg);
             }
 
@@ -317,5 +324,16 @@ pub(crate) async fn serve_all(args: ServeArgs, tracer: &TraceController) -> Resu
                 }
             }
         }
+    }
+}
+
+/// The reason of a `ClientMsg::RequestFullRebuild` from the app, if `msg` is one.
+fn requested_full_rebuild(msg: &axum::extract::ws::Message) -> Option<String> {
+    let axum::extract::ws::Message::Text(text) = msg else {
+        return None;
+    };
+    match serde_json::from_str(text.as_str()) {
+        Ok(dioxus_devtools_types::ClientMsg::RequestFullRebuild { reason }) => Some(reason),
+        _ => None,
     }
 }
