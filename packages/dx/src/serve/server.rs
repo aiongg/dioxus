@@ -308,6 +308,7 @@ impl WebServer {
         time_taken: Duration,
         build: BuildId,
         for_pid: Option<u32>,
+        line_maps: Vec<dioxus_devtools_types::LineMap>,
     ) {
         if jump_table.map.is_empty() {
             tracing::warn!(
@@ -329,6 +330,7 @@ impl WebServer {
             assets: vec![],
             for_pid,
             for_build_id: Some(build.0 as _),
+            line_maps,
         });
         self.send_devserver_message_to_all(msg).await;
         self.set_ready().await;

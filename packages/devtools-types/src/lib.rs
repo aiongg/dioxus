@@ -47,6 +47,22 @@ pub struct HotReloadMsg {
     pub jump_table: Option<JumpTable>,
     pub for_build_id: Option<u64>,
     pub for_pid: Option<u32>,
+
+    /// How the lines of each changed source file moved between the running code and this
+    /// patch, for runtimes that key state by source location.
+    #[serde(default)]
+    pub line_maps: Vec<LineMap>,
+}
+
+/// Line movement in one source file between two builds.
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
+pub struct LineMap {
+    /// Path relative to the workspace root, `/`-separated.
+    pub file: String,
+
+    /// Changed regions in order, 1-based: `[old_start, old_len, new_start, new_len]`. Lines
+    /// outside them are unchanged.
+    pub hunks: Vec<[u32; 4]>,
 }
 
 impl HotReloadMsg {

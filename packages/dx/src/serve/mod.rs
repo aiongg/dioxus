@@ -5,6 +5,7 @@ use crate::{
     styles::{GLOW_STYLE, LINK_STYLE},
 };
 
+mod line_map;
 mod output;
 mod proxy;
 mod proxy_ws;

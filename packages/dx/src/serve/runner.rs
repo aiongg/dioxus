@@ -54,6 +54,7 @@ pub(crate) struct AppServer {
     // Tracked state related to open builds and hot reloading
     pub(crate) applied_client_hot_reload_message: HotReloadMsg,
     pub(crate) file_map: HashMap<PathBuf, CachedFile>,
+    pub(crate) line_tracker: super::line_map::LineTracker,
 
     // Resolved args related to how we go about processing the rebuilds and logging
     pub(crate) hotreload_mode: HotReloadMode,
@@ -206,6 +207,7 @@ impl AppServer {
         // Create the runner
         let mut runner = Self {
             file_map: Default::default(),
+            line_tracker: Default::default(),
             applied_client_hot_reload_message: Default::default(),
             watch_fs,
             hotreload_mode,
@@ -477,6 +479,9 @@ impl AppServer {
                     continue;
                 };
 
+                self.line_tracker
+                    .changed(path, &cached_file.contents, &new_contents);
+
                 let Ok(local_path) = path.strip_prefix(self.workspace.workspace_root()) else {
                     tracing::debug!("Skipping file outside workspace dir: {:?}", path);
                     continue;
@@ -614,6 +619,7 @@ impl AppServer {
                     if let Some(server) = self.server.as_mut() {
                         server.start_rebuild(BuildMode::Fat, BuildId::SECONDARY);
                     }
+                    self.line_tracker.reset();
                     self.clear_hot_reload_changes();
                     self.clear_cached_rsx();
                     if needs_deep_rebuild {
@@ -664,6 +670,7 @@ impl AppServer {
                 jump_table: Default::default(),
                 for_build_id: None,
                 for_pid: None,
+                line_maps: Vec::new(),
             };
 
             self.add_hot_reload_message(&msg);
@@ -859,6 +866,7 @@ impl AppServer {
         self.clear_hot_reload_changes();
         self.clear_cached_rsx();
         self.clear_patches();
+        self.line_tracker.reset();
     }
 
     pub(crate) async fn hotpatch(
@@ -889,10 +897,12 @@ impl AppServer {
             self.applied_client_hot_reload_message.jump_table = self.client.patches.last().cloned();
         }
 
+        let line_maps = self.line_tracker.take_maps(self.workspace.workspace_root().as_path());
+
         // If no server, just send the patch immediately
         let Some(server) = self.server.as_mut() else {
             devserver
-                .send_patch(jump_table, elapsed, id, self.client.pid)
+                .send_patch(jump_table, elapsed, id, self.client.pid, line_maps)
                 .await;
             return Ok(());
         };
@@ -914,7 +924,13 @@ impl AppServer {
                 .context("Missing server jump table")?;
 
             devserver
-                .send_patch(server_jump_table, elapsed, BuildId::SECONDARY, server.pid)
+                .send_patch(
+                    server_jump_table,
+                    elapsed,
+                    BuildId::SECONDARY,
+                    server.pid,
+                    line_maps.clone(),
+                )
                 .await;
 
             devserver
@@ -923,6 +939,7 @@ impl AppServer {
                     elapsed,
                     BuildId::PRIMARY,
                     self.client.pid,
+                    line_maps,
                 )
                 .await;
         }
