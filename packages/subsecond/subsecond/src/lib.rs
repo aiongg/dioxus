@@ -347,6 +347,23 @@ impl HotFnPtr {
     }
 }
 
+/// Whether `F` is a function pointer type (`fn(..)`, `unsafe fn(..)`, `extern "C" fn(..)`).
+///
+/// Size alone does not tell: a closure that captures one reference, or a `&F`, is
+/// pointer-sized too, and calling it as a function pointer jumps into its captures.
+fn is_fn_pointer<F>() -> bool {
+    if size_of::<F>() != size_of::<fn() -> ()>() {
+        return false;
+    }
+    let name = std::any::type_name::<F>();
+    let name = name.strip_prefix("unsafe ").unwrap_or(name);
+    let name = match name.strip_prefix("extern ") {
+        Some(rest) => rest.split_once(' ').map_or(rest, |(_, r)| r),
+        None => name,
+    };
+    name.starts_with("fn(")
+}
+
 /// A hot-reloadable function.
 ///
 /// To call this function, use the [`HotFn::call`] method. This will automatically use the latest
@@ -388,7 +405,7 @@ impl<A, M, F: HotFunction<A, M>> HotFn<A, M, F> {
     /// Note that Subsecond does not track this state over time, so it's up to the runtime integration
     /// to track this state and diff it.
     pub fn ptr_address(&self) -> HotFnPtr {
-        if size_of::<F>() == size_of::<fn() -> ()>() {
+        if is_fn_pointer::<F>() {
             let ptr: usize = unsafe { std::mem::transmute_copy(&self.inner) };
             return HotFnPtr(ptr as u64);
         }
@@ -417,7 +434,7 @@ impl<A, M, F: HotFunction<A, M>> HotFn<A, M, F> {
             // Try to handle known function pointers. This is *really really* unsafe, but due to how
             // rust trait objects work, it's impossible to make an arbitrary usize-sized type implement Fn()
             // since that would require a vtable pointer, pushing out the bounds of the pointer size.
-            if size_of::<F>() == size_of::<fn() -> ()>() {
+            if is_fn_pointer::<F>() {
                 return Ok(self.inner.call_as_ptr(args));
             }
 
@@ -464,7 +481,7 @@ impl<A, M, F: HotFunction<A, M>> HotFn<A, M, F> {
             // Try to handle known function pointers. This is *really really* unsafe, but due to how
             // rust trait objects work, it's impossible to make an arbitrary usize-sized type implement Fn()
             // since that would require a vtable pointer, pushing out the bounds of the pointer size.
-            if size_of::<F>() == size_of::<fn() -> ()>() {
+            if is_fn_pointer::<F>() {
                 return Ok(self.inner.call_as_ptr(args));
             }
 
@@ -957,3 +974,25 @@ impl_hot_function!(
     (Fn8Marker, A, B, C, D, E, F, G, H),
     (Fn9Marker, A, B, C, D, E, F, G, H, I)
 );
+
+#[cfg(test)]
+mod tests {
+    use super::is_fn_pointer;
+
+    fn is_fn_pointer_of<F>(_: &F) -> bool {
+        is_fn_pointer::<F>()
+    }
+
+    #[test]
+    fn only_fn_pointer_types_take_the_pointer_path() {
+        fn f() {}
+        let x = 1u64;
+        let capture_one = move || x;
+        assert!(is_fn_pointer::<fn()>());
+        assert!(is_fn_pointer::<unsafe fn(u8) -> u8>());
+        assert!(is_fn_pointer::<extern "C" fn()>());
+        assert!(!is_fn_pointer::<&fn()>());
+        assert!(!is_fn_pointer_of(&capture_one));
+        assert!(!is_fn_pointer_of(&f));
+    }
+}
