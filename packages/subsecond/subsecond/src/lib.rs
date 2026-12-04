@@ -305,7 +305,29 @@ pub unsafe fn get_jump_table() -> Option<&'static JumpTable> {
 
     Some(unsafe { &*ptr })
 }
-unsafe fn commit_patch(table: JumpTable) {
+/// Every function address a committed patch introduced, mapped to the original address it
+/// replaces.
+static PATCH_ALIASES: Mutex<Option<std::collections::HashMap<u64, u64>>> = Mutex::new(None);
+
+unsafe fn commit_patch(mut table: JumpTable) {
+    // Code from an earlier patch hands out its own function addresses: a fn item that patched
+    // code stored (a callback, a component body) points into that patch, which the new table,
+    // keyed by the original binary's addresses, does not know. Map those addresses to the
+    // newest code as well.
+    {
+        let mut aliases = PATCH_ALIASES.lock().unwrap();
+        let aliases = aliases.get_or_insert_with(std::collections::HashMap::new);
+        for (&alias, orig) in aliases.iter() {
+            if let Some(&newest) = table.map.get(orig) {
+                table.map.entry(alias).or_insert(newest);
+            }
+        }
+        for (&orig, &new) in table.map.iter() {
+            if !aliases.contains_key(&orig) {
+                aliases.insert(new, orig);
+            }
+        }
+    }
     APP_JUMP_TABLE.store(
         Box::into_raw(Box::new(table)),
         std::sync::atomic::Ordering::Relaxed,
