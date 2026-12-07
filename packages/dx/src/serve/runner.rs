@@ -118,11 +118,13 @@ impl AppServer {
         let force_sequential = args.platform_args.shared.targets.force_sequential_build();
         let cross_origin_policy = args.cross_origin_policy;
 
-        // Find the launch args for the client and server
+        // Find the launch args for the client and server. They are split as a POSIX shell would,
+        // so an argument can be quoted to hold whitespace or be empty.
         let split_args = |args: &str| {
-            args.split_whitespace()
-                .map(|s| s.to_string())
-                .collect::<Vec<_>>()
+            shell_words::split(args).unwrap_or_else(|err| {
+                tracing::warn!("Splitting --args {args:?} at whitespace: {err}");
+                args.split_whitespace().map(|s| s.to_string()).collect()
+            })
         };
 
         let server_args = args.platform_args.with_server_or_shared(|c| &c.args);

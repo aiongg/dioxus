@@ -79,7 +79,7 @@ pub(crate) struct PlatformServeArgs {
     #[clap(flatten)]
     pub(crate) targets: BuildArgs,
 
-    /// Additional arguments to pass to the executable
+    /// Additional arguments to pass to the executable, split as a POSIX shell splits words
     #[clap(long, default_value = "")]
     pub(crate) args: String,
 }
