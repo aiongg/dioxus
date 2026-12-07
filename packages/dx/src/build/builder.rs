@@ -708,12 +708,25 @@ impl AppBuilder {
     ///
     /// Also wipes away the entropy executables if they exist.
     pub(crate) async fn soft_kill(&mut self) {
-        use futures_util::FutureExt;
+        if let Some(process) = self.child.take() {
+            Self::terminate(process).await;
+        }
 
-        // Kill any running executables on Windows
-        let Some(mut process) = self.child.take() else {
-            return;
-        };
+        // Wipe out the entropy executables if they exist. This also runs when the app already
+        // exited on its own (for example after asking for a full rebuild): `app_exe` reuses a
+        // copy that is still recorded, so a stale one would relaunch the previous build.
+        if let Some(entropy_app_exe) = self.entropy_app_exe.take() {
+            _ = std::fs::remove_file(entropy_app_exe);
+        }
+
+        // Abort the spawn handle monitoring task if it exists
+        if let Some(spawn_handle) = self.spawn_handle.take() {
+            spawn_handle.abort();
+        }
+    }
+
+    async fn terminate(mut process: Child) {
+        use futures_util::FutureExt;
 
         let Some(pid) = process.id() else {
             _ = process.kill().await;
@@ -741,16 +754,6 @@ impl AppBuilder {
             _ = process.wait().fuse() => {}
             _ = tokio::time::sleep(std::time::Duration::from_millis(1000)).fuse() => {}
         };
-
-        // Wipe out the entropy executables if they exist
-        if let Some(entropy_app_exe) = self.entropy_app_exe.take() {
-            _ = std::fs::remove_file(entropy_app_exe);
-        }
-
-        // Abort the spawn handle monitoring task if it exists
-        if let Some(spawn_handle) = self.spawn_handle.take() {
-            spawn_handle.abort();
-        }
     }
 
     /// Apply the artifacts produced by a thin (hotpatch) build to the currently running app and
