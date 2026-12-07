@@ -591,7 +591,8 @@ fn build_devserver_router(
                     },
                 ),
             )
-            .layer(Extension(build_status_sockets)),
+            .layer(Extension(build_status_sockets))
+            .layer(middleware::from_fn(require_loopback_origin)),
     );
 
     // Setup cors
@@ -762,6 +763,37 @@ async fn get_rustls(web_config: &WebHttpsConfig) -> Result<(String, String)> {
 }
 
 /// Middleware that intercepts html requests if the status is "Building" and returns a loading page instead
+/// Websockets ignore CORS, so any page the developer visits could connect to the
+/// devtools sockets and read the local paths in their messages. Refuse requests whose
+/// `Host` is not a loopback name (DNS rebinding) or whose `Origin`, when present, is not
+/// a loopback page. Clients without an `Origin` (native apps) pass.
+async fn require_loopback_origin(request: Request, next: Next) -> axum::response::Response {
+    fn loopback_host(host: &str) -> bool {
+        let name = match host.strip_prefix('[') {
+            Some(rest) => rest.split_once(']').map_or("", |(ip, _)| ip),
+            None => host.split(':').next().unwrap_or(""),
+        };
+        matches!(name, "localhost" | "127.0.0.1" | "::1")
+    }
+
+    let headers = request.headers();
+    let host_ok = headers
+        .get(hyper::header::HOST)
+        .is_none_or(|h| h.to_str().is_ok_and(loopback_host));
+    let origin_ok = headers.get(hyper::header::ORIGIN).is_none_or(|o| {
+        o.to_str()
+            .ok()
+            .and_then(|o| o.strip_prefix("http://"))
+            .is_some_and(loopback_host)
+    });
+
+    if host_ok && origin_ok {
+        next.run(request).await
+    } else {
+        (StatusCode::FORBIDDEN, "dx devtools accept only loopback pages").into_response()
+    }
+}
+
 async fn build_status_middleware(
     state: State<SharedStatus>,
     request: Request,
