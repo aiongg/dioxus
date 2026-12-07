@@ -18,7 +18,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, get_service},
 };
-use dioxus_devtools_types::{DevserverMsg, HotReloadMsg};
+use dioxus_devtools_types::{BuildDiagnostic, BuildFailure, DevserverMsg, HotReloadMsg};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::{
     StreamExt, future,
@@ -61,6 +61,8 @@ pub(crate) struct WebServer {
     build_status: SharedStatus,
     application_name: String,
     bundle: BundleFormat,
+    // The compiler's errors since the current build started, for `DevserverMsg::BuildFailed`.
+    build_errors: Vec<BuildDiagnostic>,
 }
 
 pub(crate) struct ConnectedWsClient {
@@ -126,6 +128,7 @@ impl WebServer {
             new_build_status_sockets: build_status_sockets_rx,
             application_name: runner.app_name().to_string(),
             bundle: runner.client.build.bundle,
+            build_errors: Vec::new(),
         })
     }
 
@@ -251,14 +254,31 @@ impl WebServer {
                     _ => {}
                 }
             }
-            BuilderUpdate::CompilerMessage { .. } => {}
+            BuilderUpdate::CompilerMessage { message } => {
+                if message.level == cargo_metadata::diagnostic::DiagnosticLevel::Error {
+                    let span = message.spans.iter().find(|span| span.is_primary);
+                    self.build_errors.push(BuildDiagnostic {
+                        message: message.message.clone(),
+                        rendered: message.rendered.clone(),
+                        file: span.map(|span| span.file_name.clone()),
+                        line: span.map_or(0, |span| span.line_start as u32),
+                        column: span.map_or(0, |span| span.column_start as u32),
+                    });
+                }
+            }
             BuilderUpdate::BuildReady { .. } => {}
             BuilderUpdate::BuildFailed { err } => {
                 let error = err.to_string();
                 self.build_status.set(Status::BuildError {
-                    error: ansi_to_html::convert(&error).unwrap_or(error),
+                    error: ansi_to_html::convert(&error).unwrap_or(error.clone()),
                 });
                 self.send_reload_failed().await;
+                let diagnostics = std::mem::take(&mut self.build_errors);
+                self.send_devserver_message_to_all(DevserverMsg::BuildFailed(BuildFailure {
+                    message: error,
+                    diagnostics,
+                }))
+                .await;
                 self.send_build_status().await;
             }
             BuilderUpdate::StdoutReceived { .. } => {}
@@ -338,12 +358,14 @@ impl WebServer {
 
     /// Tells all clients that a hot patch has started.
     pub(crate) async fn send_patch_start(&mut self) {
+        self.build_errors.clear();
         self.send_devserver_message_to_all(DevserverMsg::HotPatchStart)
             .await;
     }
 
     /// Tells all clients that a full rebuild has started.
     pub(crate) async fn send_reload_start(&mut self) {
+        self.build_errors.clear();
         self.send_devserver_message_to_all(DevserverMsg::FullReloadStart)
             .await;
     }

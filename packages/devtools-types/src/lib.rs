@@ -25,6 +25,39 @@ pub enum DevserverMsg {
 
     /// The program is shutting down completely - maybe toss up a splash screen or something?
     Shutdown,
+
+    /// A build failed (a hot patch or a full rebuild); the running code is unchanged. Sent
+    /// after `FullReloadFailed`, with the compiler's errors for an in-app error display.
+    BuildFailed(BuildFailure),
+}
+
+/// Why a build failed.
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
+pub struct BuildFailure {
+    /// The builder's error.
+    pub message: String,
+    /// The compiler's errors of the failed build, in the order it reported them.
+    #[serde(default)]
+    pub diagnostics: Vec<BuildDiagnostic>,
+}
+
+/// One compiler error.
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
+pub struct BuildDiagnostic {
+    /// The message without the source excerpt.
+    pub message: String,
+    /// The compiler's rendered text with the source excerpt.
+    #[serde(default)]
+    pub rendered: Option<String>,
+    /// The primary span's file as the compiler printed it (relative to the directory it ran in).
+    #[serde(default)]
+    pub file: Option<String>,
+    /// The primary span's 1-based start line.
+    #[serde(default)]
+    pub line: u32,
+    /// The primary span's 1-based start column.
+    #[serde(default)]
+    pub column: u32,
 }
 
 /// A message the client sends from the frontend to the devserver
