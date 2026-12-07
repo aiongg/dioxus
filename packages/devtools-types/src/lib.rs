@@ -29,6 +29,26 @@ pub enum DevserverMsg {
     /// A build failed (a hot patch or a full rebuild); the running code is unchanged. Sent
     /// after `FullReloadFailed`, with the compiler's errors for an in-app error display.
     BuildFailed(BuildFailure),
+
+    /// A message this version does not know, sent by a newer devserver. Clients ignore it.
+    #[serde(untagged)]
+    Unknown(UnknownMsg),
+}
+
+/// The content of [`DevserverMsg::Unknown`]: nothing is kept. It serializes as `null`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownMsg;
+
+impl Serialize for UnknownMsg {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_unit()
+    }
+}
+
+impl<'de> Deserialize<'de> for UnknownMsg {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer).map(|_| UnknownMsg)
+    }
 }
 
 /// Why a build failed.
