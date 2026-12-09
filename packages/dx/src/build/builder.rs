@@ -664,6 +664,19 @@ impl AppBuilder {
             build_id,
         );
 
+        if let Some(launcher) = self.build.launcher.clone() {
+            let main_exe = self.build.main_exe();
+            self.spawn_app_process(
+                Command::new(&launcher[0])
+                    .args(&launcher[1..])
+                    .arg(main_exe)
+                    .args(args)
+                    .envs(envs),
+            )?;
+            self.builds_opened += 1;
+            return Ok(());
+        }
+
         // We try to use stdin/stdout to communicate with the app
         match self.build.bundle {
             // Unfortunately web won't let us get a proc handle to it (to read its stdout/stderr) so instead
@@ -841,7 +854,7 @@ impl AppBuilder {
             }
 
             // If the emulator is android, we need to copy the asset to the device with `adb push asset /data/local/tmp/dx/assets/filename.ext`
-            if self.build.bundle == BundleFormat::Android {
+            if self.build.bundle == BundleFormat::Android && self.build.launcher.is_none() {
                 let bundled_name = PathBuf::from(bundled.bundled_path());
                 _ = self.copy_file_to_android_tmp(&from, &bundled_name).await;
             }
@@ -864,7 +877,7 @@ impl AppBuilder {
         let mut jump_table = self.build.create_jump_table(&new, cache)?;
 
         // If it's android, we need to copy the assets to the device and then change the location of the patch
-        if self.build.bundle == BundleFormat::Android {
+        if self.build.bundle == BundleFormat::Android && self.build.launcher.is_none() {
             jump_table.lib = self
                 .copy_file_to_android_tmp(&new, &(PathBuf::from(new.file_name().unwrap())))
                 .await?;
@@ -949,7 +962,7 @@ impl AppBuilder {
             }
 
             // If the emulator is android, we need to copy the asset to the device with `adb push asset /data/local/tmp/dx/assets/filename.ext`
-            if self.build.bundle == BundleFormat::Android {
+            if self.build.bundle == BundleFormat::Android && self.build.launcher.is_none() {
                 _ = self
                     .copy_file_to_android_tmp(&changed_file, &bundled_name)
                     .await;
@@ -1000,9 +1013,12 @@ impl AppBuilder {
 
         tracing::debug!("Opening app with main exe: {main_exe:?}");
 
-        let mut child = Command::new(main_exe)
-            .args(args)
-            .envs(envs)
+        self.spawn_app_process(Command::new(main_exe).args(args).envs(envs))
+    }
+
+    /// Run `command` as the app's process, reading its output as the app's.
+    fn spawn_app_process(&mut self, command: &mut Command) -> Result<()> {
+        let mut child = command
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)

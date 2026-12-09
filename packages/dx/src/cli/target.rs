@@ -119,6 +119,17 @@ pub(crate) struct TargetArgs {
     #[arg(long, default_missing_value=Some("".into()), num_args=0..=1)]
     pub(crate) device: Option<String>,
 
+    /// A command, split as a POSIX shell splits words, that dx runs with the built executable's
+    /// path appended in place of bundling, installing and launching the app. dx treats it as the
+    /// app's process: its output is the app's output, its exit the app's exit, and dx stops it
+    /// as it would stop the app.
+    ///
+    /// For Android, dx then writes no Gradle project, runs no Gradle and no `adb`, and starts no
+    /// emulator; the launcher packages and installs the library, and the jump table of each
+    /// patch names the patch's path on this machine, for the launcher's side to push.
+    #[clap(long, help_heading = HELP_HEADING)]
+    pub(crate) launcher: Option<String>,
+
     /// The base path the build will fetch assets relative to. This will override the
     /// base path set in the `dioxus` config.
     #[clap(long, help_heading = HELP_HEADING)]
@@ -200,6 +211,7 @@ impl Anonymized for TargetArgs {
             "debug_symbols": self.debug_symbols,
             "keep_names": self.keep_names,
             "device": self.device,
+            "launcher": self.launcher.is_some(),
             "base_path": self.base_path.is_some(),
             "cargo_args": self.cargo_args.is_some(),
             "rustc_args": self.rustc_args.is_some(),

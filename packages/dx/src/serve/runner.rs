@@ -833,7 +833,9 @@ impl AppServer {
 
         // If the client is running on Android, we need to remove the port forwarding
         // todo: use the android tools "adb"
-        if matches!(self.client.build.bundle, BundleFormat::Android) {
+        if matches!(self.client.build.bundle, BundleFormat::Android)
+            && self.client.build.launcher.is_none()
+        {
             if let Err(err) = Command::new(&self.workspace.android_tools()?.adb)
                 .arg("reverse")
                 .arg("--remove")

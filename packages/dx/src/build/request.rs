@@ -250,6 +250,8 @@ pub(crate) struct BuildRequest {
     pub(crate) bundle: BundleFormat,
     pub(crate) triple: Triple,
     pub(crate) device_name: Option<String>,
+    /// `--launcher`, split into the program and its arguments.
+    pub(crate) launcher: Option<Vec<String>>,
     pub(crate) should_codesign: bool,
     pub(crate) package: String,
     pub(crate) main_target: String,
@@ -438,6 +440,14 @@ impl BuildRequest {
         // For now, though, since we don't have probing, it just defaults to false
         // Tools like xcrun/adb can detect devices
         let device = args.device.clone();
+        let launcher = match &args.launcher {
+            Some(command) => Some(
+                shell_words::split(command)
+                    .with_context(|| format!("Failed to split --launcher {command:?}"))?,
+            )
+            .filter(|words| !words.is_empty()),
+            None => None,
+        };
 
         let using_dioxus_explicitly = main_package
             .dependencies
@@ -898,6 +908,7 @@ impl BuildRequest {
             profile,
             triple,
             device_name: device,
+            launcher,
             workspace,
             config,
             target_dir,
@@ -2062,7 +2073,10 @@ impl BuildRequest {
         artifacts: &BuildArtifacts,
     ) -> Result<()> {
         // Install prebuilt Android plugin artifacts (AARs + Gradle deps)
-        if self.bundle == BundleFormat::Android && !artifacts.assets.android_artifacts.is_empty() {
+        if self.bundle == BundleFormat::Android
+            && self.launcher.is_none()
+            && !artifacts.assets.android_artifacts.is_empty()
+        {
             let names: Vec<_> = artifacts
                 .assets
                 .android_artifacts
@@ -2154,7 +2168,7 @@ impl BuildRequest {
     async fn assemble(&self, ctx: &BuildContext) -> Result<()> {
         ctx.profile_phase("Assembling Bundle");
 
-        if let BundleFormat::Android = self.bundle {
+        if self.bundle == BundleFormat::Android && self.launcher.is_none() {
             self.assemble_android(ctx).await?;
         }
 
@@ -2209,7 +2223,7 @@ impl BuildRequest {
             // we could download the templates from somewhere (github?) but after having banged my head against
             // cargo-mobile2 for ages, I give up with that. We're literally just going to hardcode the templates
             // by writing them here.
-            if self.bundle == BundleFormat::Android {
+            if self.bundle == BundleFormat::Android && self.launcher.is_none() {
                 self.build_android_app_dir()?;
             }
 
@@ -3107,7 +3121,7 @@ impl BuildRequest {
     }
 
     pub(crate) async fn start_simulators(&self) -> Result<()> {
-        if self.device_name.is_some() {
+        if self.device_name.is_some() || self.launcher.is_some() {
             return Ok(());
         }
 
