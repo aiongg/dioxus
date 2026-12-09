@@ -2745,6 +2745,30 @@ impl BuildRequest {
             .to_path_buf()
     }
 
+    /// The rustc crate name of the tip package's library target, if it has one.
+    ///
+    /// The workspace graph knows the tip package only by its package name, and the tip's
+    /// `cargo_build` does not recompile this library when a replayed dependency changed (cargo's
+    /// fingerprints never saw the replay), so the thin build replays it itself.
+    pub(crate) fn tip_lib_crate_name(&self) -> Option<String> {
+        self.package()
+            .targets
+            .iter()
+            .find(|target| {
+                target.kind.iter().any(|kind| {
+                    matches!(
+                        kind,
+                        TargetKind::Lib
+                            | TargetKind::RLib
+                            | TargetKind::DyLib
+                            | TargetKind::CDyLib
+                            | TargetKind::StaticLib
+                    )
+                })
+            })
+            .map(|target| target.name.replace('-', "_"))
+    }
+
     /// Get the package we are currently in
     pub(crate) fn package(&self) -> &krates::cm::Package {
         &self.workspace.krates[self.crate_package]

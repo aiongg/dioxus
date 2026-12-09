@@ -149,7 +149,8 @@ impl BuildRequest {
         // Replay the rustcs for all modified workspace crates. This is not the final tip binary.
         // Note that the final tip might include itself as a lib (lib.rs + main.rs) which gets covered here.
         ctx.profile_phase("Workspace hotpatch replay");
-        let replayed_crates = self.workspace_hotpatch_replay_order(modified_crates)?;
+        let replayed_crates =
+            self.workspace_hotpatch_replay_order(modified_crates, workspace_rustc_args)?;
         tracing::debug!("replaying crates: {replayed_crates:?}");
         for crate_name in &replayed_crates {
             let rustc_args = workspace_rustc_args
@@ -533,6 +534,19 @@ impl BuildRequest {
         // Skip args[0] which is the rustc binary path captured by the wrapper.
         // We must also strip the dx linker override so replayed crates produce real outputs
         // instead of re-entering our no-link interception path.
+        //
+        // The patch links only the crate's rlib, so a library that cargo also builds as a cdylib or
+        // staticlib (an app library that mobile shells load) is replayed as an rlib only: linking
+        // the other types would take as long as a fat build.
+        let crate_types: Vec<&str> = rustc_args
+            .args
+            .iter()
+            .tuple_windows()
+            .filter(|(flag, _)| *flag == "--crate-type")
+            .map(|(_, kind)| kind.as_str())
+            .collect();
+        let rlib_only = crate_types.iter().any(|kind| matches!(*kind, "rlib" | "lib"))
+            && crate_types.iter().any(|kind| !matches!(*kind, "rlib" | "lib"));
         let mut replay_args = Vec::with_capacity(rustc_args.args.len().saturating_sub(1));
         let mut idx = 1;
         while idx < rustc_args.args.len() {
@@ -540,6 +554,17 @@ impl BuildRequest {
 
             if arg.starts_with("-Clinker=") {
                 idx += 1;
+                continue;
+            }
+
+            if rlib_only
+                && arg == "--crate-type"
+                && rustc_args
+                    .args
+                    .get(idx + 1)
+                    .is_some_and(|kind| !matches!(kind.as_str(), "rlib" | "lib"))
+            {
+                idx += 2;
                 continue;
             }
 
@@ -673,6 +698,7 @@ impl BuildRequest {
     fn workspace_hotpatch_replay_order(
         &self,
         modified_crates: &HashSet<String>,
+        workspace_rustc_args: &WorkspaceRustcArgs,
     ) -> Result<Vec<String>> {
         // Exclude the tip crate — it's compiled separately via cargo_build after replay.
         // Modified crates are tracked by *package* name, which can differ from the bin
@@ -683,39 +709,55 @@ impl BuildRequest {
             .filter(|name| **name != tip)
             .collect();
 
-        // Build the subgraph: edge A→B means "A must compile before B".
-        let mut indegree: HashMap<&String, usize> = crates.iter().map(|name| (*name, 0)).collect();
-        let mut edges: HashMap<&String, Vec<&String>> = HashMap::new();
+        // The tip package's library sits between the replayed crates and the tip binary
+        // (package `app` with `lib.rs` and `main.rs`, or a lib target named apart from the
+        // package). Once a dependency is replayed, the library must be replayed after it, or the
+        // binary sees a library built against the dependency's old version (E0460). It stands
+        // for the tip package in the graph below.
+        let tip_lib = self
+            .tip_lib_crate_name()
+            .filter(|lib| !crates.is_empty() && workspace_rustc_args.rustc_args.contains_key(&format!("{lib}.lib")));
+        let as_node = |name: String| match &tip_lib {
+            Some(lib) if name == tip => Some(lib.clone()),
+            _ => crates.get(&name).map(|name| (*name).clone()),
+        };
 
-        for crate_name in &crates {
-            for dependent in self.workspace_dependents_of(crate_name) {
-                if let Some(dep) = crates.get(&dependent) {
-                    *indegree.entry(dep).or_default() += 1;
-                    edges.entry(crate_name).or_default().push(dep);
+        // Build the subgraph: edge A→B means "A must compile before B".
+        let mut nodes: Vec<String> = crates.iter().map(|name| (*name).clone()).collect();
+        nodes.extend(tip_lib.clone());
+        let mut indegree: HashMap<String, usize> = nodes.iter().map(|name| (name.clone(), 0)).collect();
+        let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+
+        for node in &nodes {
+            let package = if tip_lib.as_ref() == Some(node) { &tip } else { node };
+            for dependent in self.workspace_dependents_of(package) {
+                if let Some(dep) = as_node(dependent).filter(|dep| dep != node) {
+                    *indegree.entry(dep.clone()).or_default() += 1;
+                    edges.entry(node.clone()).or_default().push(dep);
                 }
             }
         }
 
         // Kahn's algorithm. BTreeSet gives deterministic (lexicographic) tie-breaking.
-        let mut ready: BTreeSet<&String> = indegree
+        let mut ready: BTreeSet<String> = indegree
             .iter()
             .filter(|&(_, &deg)| deg == 0)
-            .map(|(name, _)| *name)
+            .map(|(name, _)| name.clone())
             .collect();
-        let mut ordered = Vec::with_capacity(crates.len());
+        let mut ordered = Vec::with_capacity(nodes.len());
         while let Some(name) = ready.pop_first() {
-            ordered.push(name.clone());
-            for dep in edges.get(name).into_iter().flatten() {
+            for dep in edges.get(&name).into_iter().flatten() {
                 let deg = indegree.get_mut(dep).unwrap();
                 *deg -= 1;
                 if *deg == 0 {
-                    ready.insert(dep);
+                    ready.insert(dep.clone());
                 }
             }
+            ordered.push(name);
         }
 
         ensure!(
-            ordered.len() == crates.len(),
+            ordered.len() == nodes.len(),
             "Cycle in workspace dependency graph — cannot determine replay order"
         );
 
@@ -1349,12 +1391,14 @@ impl BuildRequest {
                 })
         });
 
-        // If we have an exact extra-filename, construct the precise rlib path.
-        if let Some(extra) = &extra_filename {
-            let exact = out_dir.join(format!("lib{crate_name}{extra}.rlib"));
-            if exact.exists() {
-                return Ok(exact);
-            }
+        // If we have an exact extra-filename, construct the precise rlib path. Cargo passes none
+        // for a library that is also a cdylib or staticlib, whose rlib is `lib<crate_name>.rlib`.
+        let exact = out_dir.join(format!(
+            "lib{crate_name}{}.rlib",
+            extra_filename.as_deref().unwrap_or("")
+        ));
+        if exact.exists() {
+            return Ok(exact);
         }
 
         // Fallback: glob for lib<crate_name>-<hash>.rlib in the output directory.
