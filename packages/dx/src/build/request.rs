@@ -441,11 +441,14 @@ impl BuildRequest {
         // Tools like xcrun/adb can detect devices
         let device = args.device.clone();
         let launcher = match &args.launcher {
-            Some(command) => Some(
-                shell_words::split(command)
-                    .with_context(|| format!("Failed to split --launcher {command:?}"))?,
-            )
-            .filter(|words| !words.is_empty()),
+            Some(command) => {
+                let words = shell_words::split(command)
+                    .with_context(|| format!("Failed to split --launcher {command:?}"))?;
+                if words.is_empty() {
+                    bail!("--launcher is empty; give the command that launches the app");
+                }
+                Some(words)
+            }
             None => None,
         };
 
